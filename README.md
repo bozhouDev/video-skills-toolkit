@@ -10,7 +10,7 @@
 | [`media-to-transcript`](skills/media-to-transcript/) | 下载平台视频，抽取与切分音频，通过火山引擎 AUC ASR 产出原始转写、纠错提示和最终逐字稿交接。 |
 | [`content-remix`](skills/content-remix/) | 把已完成八部分拆解的爆款机制迁移成泊舟自己的小红书图文、抖音口播或小红书视频内部草稿。 |
 | [`minimax-voice-director`](skills/minimax-voice-director/) | 为锁定逐字稿制作可审批的 MiniMax 声音导演稿，生成、选 Take 并发布最终人声。 |
-| [`audio-to-subtitles`](skills/audio-to-subtitles/) | 把最终音频/视频转成 SRT、VTT 和对齐 JSON；也保留轻量 MiniMax TTS 兼容入口。 |
+| [`audio-to-subtitles`](skills/audio-to-subtitles/) | 把最终音频/视频转成 SRT、VTT 和对齐 JSON；MediaKit 保持默认，音频可选 Atlas Cloud Seed ASR 2.0，也保留轻量 MiniMax TTS 兼容入口。 |
 | [`video-script`](skills/video-script/) | 使用锁定音频和字幕生成管线无关的导演契约、Beat Graph、制作规格和 motion contract。 |
 | [`talking-head-hyperframes`](skills/talking-head-hyperframes/) | 生成并验证 HyperFrames 口播项目的固定舞台、PIP、输入归档、manifest 与执行交接。 |
 | [`hyperframes-scene-animator`](skills/hyperframes-scene-animator/) | 实现逐镜静态页、语义动效、转场、声音 cue、proof 和预览审查闭环。 |
@@ -80,7 +80,7 @@ cp -R skills/* ~/.agents/skills/
 |---|---|
 | HyperFrames | Node.js, `npx`, FFmpeg/FFprobe, Chrome/Chromium；模板当前固定使用 `hyperframes@0.7.65` |
 | MiniMax voice | Python 3, `requests`, `PyYAML`, FFmpeg/FFprobe, `MINIMAX_API_KEY`, `MINIMAX_VOICE_ID` |
-| Subtitles | Bun/Node.js, MediaKit API 凭证；本地文件上传还需 Cloudflare R2 凭证 |
+| Subtitles | Bun/Node.js, MediaKit 或 Atlas Cloud API 凭证；本地文件上传还需 Cloudflare R2 凭证 |
 | Media transcript | Python 3, FFmpeg/FFprobe, Playwright + Chromium；YouTube 还需 `yt-dlp`；AUC 需 `VOLCENGINE_SPEECH_API_KEY`，本地音频还需 Cloudflare R2 凭证 |
 | Viral benchmark | 可读取已登录抖音/小红书页面的浏览器自动化能力 |
 | Content remix | `<NOTES_VAULT>/我的设定/` 中的创作方向与受众画像，以及当前写作风格/偏好 Skill |
