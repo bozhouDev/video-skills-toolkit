@@ -1,6 +1,6 @@
 ---
 name: audio-to-subtitles
-description: Convert local audio/video files or public media URLs into subtitle files by uploading local files to Cloudflare R2 and calling Volcengine AI MediaKit ASR subtitles API. Also supports MiniMax text-to-speech generation from text or text files, with optional subtitle generation from the produced audio. Supports batch processing, SRT/VTT/JSON output, language selection, speaker labels, configurable MiniMax voice ID and model. Use when the user asks to turn audio/video into subtitles, generate ASR subtitles, create SRT/VTT, batch transcription, or generate TTS audio with optional subtitles.
+description: Convert local audio/video files or public media URLs into subtitle files by uploading local files to Cloudflare R2 and calling Volcengine AI MediaKit by default, with Atlas Cloud Seed ASR 2.0 as an optional audio provider. Also supports MiniMax text-to-speech generation from text or text files, with optional subtitle generation from the produced audio. Supports batch processing, SRT/VTT/JSON output, language selection, speaker labels, configurable MiniMax voice ID and model. Use when the user asks to turn audio/video into subtitles, generate ASR subtitles, create SRT/VTT, batch transcription, or generate TTS audio with optional subtitles.
 ---
 
 # Audio To Subtitles
@@ -8,6 +8,7 @@ description: Convert local audio/video files or public media URLs into subtitle 
 Use this skill to:
 
 - turn local audio/video files or public media URLs into subtitle files through AI MediaKit;
+- optionally transcribe audio through Atlas Cloud Seed ASR 2.0 with timestamped segments;
 - turn text into MiniMax TTS audio;
 - optionally generate subtitles from the TTS audio in the same run.
 
@@ -16,8 +17,8 @@ Use this skill to:
 For media inputs:
 
 1. If the input is a local file, upload it to Cloudflare R2 first.
-2. Submit the public `audio_url` or `video_url` to AI MediaKit ASR subtitles.
-3. Poll the async task until it is completed or failed.
+2. Submit the public `audio_url` or `video_url` to AI MediaKit ASR subtitles by default. For audio, `--asr-provider atlas` submits to Atlas Cloud Seed ASR 2.0 instead.
+3. Poll the selected provider's async task until it is completed or failed.
 4. Save `.json`, `.srt`, and `.vtt` outputs.
 
 For local video-engine projects:
@@ -48,6 +49,9 @@ npx -y bun "$SKILL_DIR/scripts/main.ts" audio.mp3 --language zh-CN --out-dir sub
 
 # Existing public URL: skip R2 upload
 npx -y bun "$SKILL_DIR/scripts/main.ts" "https://example.com/audio.mp3" --out-dir subtitles
+
+# Optional Atlas Cloud ASR for audio (MediaKit remains the default)
+npx -y bun "$SKILL_DIR/scripts/main.ts" audio.mp3 --asr-provider atlas --language zh-CN --out-dir subtitles
 
 # Batch files/URLs
 npx -y bun "$SKILL_DIR/scripts/main.ts" a.mp3 b.m4a "https://example.com/video.mp4" --out-dir subtitles
@@ -87,11 +91,13 @@ npx -y bun "$SKILL_DIR/scripts/main.ts" --text-file script.md --subtitles --lang
 | `--tts-sample-rate <n>` | TTS sample rate. Default: `MINIMAX_TTS_SAMPLE_RATE`, then `32000`. |
 | `--tts-bitrate <n>` | TTS bitrate. Default: `MINIMAX_TTS_BITRATE`, then `128000`. |
 | `--media-kind <auto|audio|video>` | Force API request field. Default: `auto` from extension. |
+| `--asr-provider <mediakit|atlas>` | ASR provider. Default: `mediakit`; Atlas Cloud supports audio input only. |
 | `--r2-prefix <prefix>` | R2 object key prefix for uploaded local audio/video. Default: `R2_AUDIO_KEY_PREFIX`, then `audio/YYYY-MM-DD`. |
 | `--concurrency <n>` | Batch concurrency. Default: `1`. |
 | `--poll-interval <seconds>` | Poll interval. Default: `5`. |
 | `--timeout <seconds>` | Per-task timeout. Default: `7200`. |
 | `--json` | Print machine-readable run summary to stdout. |
+| `--atlas-api-base <url>` | Optional Atlas Cloud API base override. |
 
 ## Manifest
 
@@ -136,6 +142,14 @@ Required for MediaKit subtitle generation:
 | `AI_MEDIAKIT_API_KEY` | Also accepted. |
 | `VOLCENGINE_MEDIAKIT_API_KEY` | Also accepted. |
 
+Required only with `--asr-provider atlas`:
+
+| Variable | Description |
+|----------|-------------|
+| `ATLASCLOUD_API_KEY` | Atlas Cloud API key. |
+| `ATLAS_CLOUD_API_KEY` | Also accepted. |
+| `ATLASCLOUD_API_BASE` | Optional API base override. `ATLAS_CLOUD_API_BASE` is also accepted. |
+
 Required for local-file uploads:
 
 | Variable | Description |
@@ -150,8 +164,10 @@ Required for local-file uploads:
 ## Notes
 
 - AI MediaKit only accepts public HTTP/HTTPS media URLs. Local files must be uploaded first.
+- Atlas Cloud Seed ASR 2.0 accepts public or R2-hosted `mp3`, `wav`, `ogg`, or raw audio. Extract audio before using Atlas with a video input.
+- Atlas mode submits one `generateAudio` POST and polls only the prediction GET endpoint; do not retry a failed generation POST automatically.
 - TTS audio only needs MiniMax API credentials.
-- TTS + subtitles also needs MediaKit and R2 credentials.
+- TTS + subtitles also needs credentials for the selected ASR provider and R2.
 - Supported API languages are currently Simplified Chinese and English.
 - Single media duration should not exceed the AI MediaKit limit of 3 hours.
 - Do not print API keys or commit real `.env.r2` values.

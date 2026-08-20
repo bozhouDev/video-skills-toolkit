@@ -6,6 +6,7 @@ import process from "node:process";
 import { uploadToR2 } from "./r2";
 
 type MediaKind = "auto" | "audio" | "video";
+type AsrProvider = "mediakit" | "atlas";
 type OutputFormat = "srt" | "vtt" | "json";
 type InputType = "media" | "text";
 
@@ -50,6 +51,7 @@ type Args = {
   minimaxApiHost: string | null;
   minimaxApiKey: string | null;
   mediaKind: MediaKind;
+  asrProvider: AsrProvider;
   r2Prefix: string | null;
   r2Key: string | null;
   concurrency: number;
@@ -57,6 +59,7 @@ type Args = {
   timeoutSeconds: number;
   apiBase: string;
   apiKey: string | null;
+  atlasApiBase: string | null;
   json: boolean;
   help: boolean;
 };
@@ -102,6 +105,7 @@ type JobResult = {
     traceId?: unknown;
   };
   taskId?: string;
+  asrProvider?: AsrProvider;
   status?: string;
   outputs: Record<string, string>;
 };
@@ -134,11 +138,40 @@ type TtsResponse = {
   [key: string]: unknown;
 };
 
+type AtlasWord = {
+  text?: string;
+  start?: number;
+  end?: number;
+  type?: string;
+  speaker_id?: string;
+};
+
+type AtlasPrediction = {
+  id?: string;
+  status?: string;
+  outputs?: string[];
+  error?: unknown;
+  message?: string;
+  stt_result?: {
+    text?: string;
+    duration?: number;
+    words?: AtlasWord[];
+  };
+};
+
+type AtlasResponse = AtlasPrediction & {
+  code?: number;
+  data?: AtlasPrediction;
+};
+
+const ATLAS_ASR_MODEL = "bytedance/seed-asr-2.0";
+const DEFAULT_ATLAS_API_BASE = "https://api.atlascloud.ai";
+
 const AUDIO_EXTENSIONS = new Set([".aac", ".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wav"]);
 const VIDEO_EXTENSIONS = new Set([".avi", ".flv", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ts", ".webm", ".wmv"]);
 
 function printUsage(): void {
-  console.log(`Convert audio/video files or public URLs to subtitles with AI MediaKit.
+  console.log(`Convert audio/video files or public URLs to subtitles with AI MediaKit or Atlas Cloud.
 
 Usage:
   npx -y bun scripts/main.ts <file-or-url...> [options]
@@ -148,6 +181,7 @@ Usage:
 
 Examples:
   npx -y bun scripts/main.ts audio.mp3 --language zh-CN --out-dir subtitles
+  npx -y bun scripts/main.ts audio.mp3 --asr-provider atlas --language zh-CN --out-dir subtitles
   npx -y bun scripts/main.ts interview.mp3 --speaker --format srt,vtt
   npx -y bun scripts/main.ts "https://example.com/video.mp4" --media-kind video
   npx -y bun scripts/main.ts --text "你好，欢迎收听。" --voice-id female-shaonv --out-dir out
@@ -173,6 +207,7 @@ Options:
   --tts-sample-rate <n>      TTS sample rate (default: 32000)
   --tts-bitrate <n>          TTS bitrate (default: 128000)
   --media-kind <kind>        auto, audio, or video (default: auto)
+  --asr-provider <provider>  mediakit or atlas (default: mediakit)
   --r2-prefix <prefix>       R2 object prefix (default: audio/YYYY-MM-DD)
   --r2-key <key>             R2 object key, only valid with one local input
   --concurrency <n>          Batch concurrency (default: 1)
@@ -180,6 +215,7 @@ Options:
   --timeout <seconds>        Per-task timeout (default: 7200)
   --api-base <url>           API base (default: https://mediakit.cn-beijing.volces.com)
   --api-key <key>            MediaKit API key; env vars are preferred
+  --atlas-api-base <url>     Atlas Cloud API base (default: https://api.atlascloud.ai)
   --minimax-api-host <url>   MiniMax API host (default: MINIMAX_API_HOST or https://api.minimax.io)
   --minimax-api-key <key>    MiniMax API key; env vars are preferred
   --json                     Print JSON summary
@@ -188,6 +224,7 @@ Options:
 Environment:
   MINIMAX_API_KEY, MINIMAX_API_HOST, MINIMAX_VOICE_ID, MINIMAX_TTS_MODEL
   MEDIAKIT_API_KEY or AI_MEDIAKIT_API_KEY or VOLCENGINE_MEDIAKIT_API_KEY
+  ATLASCLOUD_API_KEY or ATLAS_CLOUD_API_KEY
   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_ACCOUNT_ID, R2_BUCKET
   R2_PUBLIC_BASE_URL or R2_PUBLIC_URL`);
 }
@@ -226,6 +263,11 @@ function parseMediaKind(value: string | undefined): MediaKind {
   throw new Error(`Invalid media kind: ${value}. Use auto, audio, or video.`);
 }
 
+function parseAsrProvider(value: string | undefined): AsrProvider {
+  if (value === "mediakit" || value === "atlas") return value;
+  throw new Error(`Invalid ASR provider: ${value}. Use mediakit or atlas.`);
+}
+
 function parseArgs(argv: string[]): Args {
   const args: Args = {
     inputs: [],
@@ -249,6 +291,7 @@ function parseArgs(argv: string[]): Args {
     minimaxApiHost: null,
     minimaxApiKey: null,
     mediaKind: "auto",
+    asrProvider: "mediakit",
     r2Prefix: null,
     r2Key: null,
     concurrency: 1,
@@ -256,6 +299,7 @@ function parseArgs(argv: string[]): Args {
     timeoutSeconds: 7200,
     apiBase: "https://mediakit.cn-beijing.volces.com",
     apiKey: null,
+    atlasApiBase: null,
     json: false,
     help: false,
   };
@@ -342,6 +386,10 @@ function parseArgs(argv: string[]): Args {
       args.mediaKind = parseMediaKind(argv[++i]);
       continue;
     }
+    if (a === "--asr-provider") {
+      args.asrProvider = parseAsrProvider(argv[++i]);
+      continue;
+    }
     if (a === "--r2-prefix") {
       args.r2Prefix = argv[++i] ?? null;
       continue;
@@ -368,6 +416,10 @@ function parseArgs(argv: string[]): Args {
     }
     if (a === "--api-key") {
       args.apiKey = argv[++i] ?? null;
+      continue;
+    }
+    if (a === "--atlas-api-base") {
+      args.atlasApiBase = (argv[++i] ?? "").replace(/\/$/, "");
       continue;
     }
     if (a === "--minimax-api-host") {
@@ -435,7 +487,14 @@ async function loadEnv(): Promise<void> {
   if (r2Env) await loadEnvFile(r2Env, true);
 }
 
-function resolveApiKey(args: Args): string {
+function resolveAsrApiKey(args: Args): string {
+  if (args.asrProvider === "atlas") {
+    const key = process.env.ATLASCLOUD_API_KEY || process.env.ATLAS_CLOUD_API_KEY;
+    if (!key) {
+      throw new Error("Atlas Cloud API key is missing. Set ATLASCLOUD_API_KEY or ATLAS_CLOUD_API_KEY.");
+    }
+    return key;
+  }
   const key =
     args.apiKey ||
     process.env.MEDIAKIT_API_KEY ||
@@ -445,6 +504,15 @@ function resolveApiKey(args: Args): string {
     throw new Error("MediaKit API key is missing. Set MEDIAKIT_API_KEY, AI_MEDIAKIT_API_KEY, or VOLCENGINE_MEDIAKIT_API_KEY.");
   }
   return key;
+}
+
+function resolveAtlasApiBase(args: Args): string {
+  return (
+    args.atlasApiBase ||
+    process.env.ATLASCLOUD_API_BASE ||
+    process.env.ATLAS_CLOUD_API_BASE ||
+    DEFAULT_ATLAS_API_BASE
+  ).replace(/\/$/, "");
 }
 
 function envNumber(name: string): number | null {
@@ -764,6 +832,112 @@ async function pollTask(apiBase: string, apiKey: string, taskId: string, interva
   throw new Error(`MediaKit task timed out after ${timeoutSeconds}s: ${taskId}`);
 }
 
+function atlasPredictionFrom(response: AtlasResponse): AtlasPrediction {
+  return response.data && typeof response.data === "object" ? response.data : response;
+}
+
+function atlasError(response: AtlasResponse): string {
+  if (typeof response.error === "string") return response.error;
+  if (response.error) return JSON.stringify(response.error);
+  return response.message || "Atlas Cloud request failed";
+}
+
+async function readAtlasResponse(response: Response): Promise<AtlasResponse> {
+  const raw = await response.text();
+  let data: AtlasResponse;
+  try {
+    data = JSON.parse(raw) as AtlasResponse;
+  } catch {
+    throw new Error(`Atlas Cloud returned invalid JSON: ${response.status} ${response.statusText}`);
+  }
+  if (!response.ok || (data.code !== undefined && data.code !== 0 && data.code !== 200)) {
+    throw new Error(`Atlas Cloud request failed: ${response.status} ${response.statusText} ${atlasError(data)}`);
+  }
+  return data;
+}
+
+function normalizeAtlasLanguage(language: string): string {
+  const normalized = language.trim();
+  if (normalized === "cmn-Hans-CN" || normalized === "zh" || normalized.toLowerCase() === "chinese") {
+    return "zh-CN";
+  }
+  return normalized;
+}
+
+function atlasAudioFormat(mediaUrl: string): "mp3" | "wav" | "ogg" | "raw" {
+  const extension = getExtension(mediaUrl);
+  if (!extension || extension === ".mp3") return "mp3";
+  if (extension === ".wav") return "wav";
+  if (extension === ".ogg") return "ogg";
+  if (extension === ".raw" || extension === ".pcm") return "raw";
+  throw new Error(`Atlas Cloud ${ATLAS_ASR_MODEL} does not support ${extension} input. Use mp3, wav, ogg, or raw audio.`);
+}
+
+async function submitAtlasTask(apiBase: string, apiKey: string, mediaUrl: string, language: string | null, speaker: boolean): Promise<string> {
+  const body: Record<string, unknown> = {
+    model: ATLAS_ASR_MODEL,
+    audio_url: mediaUrl,
+    format: atlasAudioFormat(mediaUrl),
+    enable_itn: true,
+    enable_punc: true,
+    enable_speaker_info: speaker,
+    show_utterances: true,
+  };
+  if (language) body.language = normalizeAtlasLanguage(language);
+
+  // Generation is intentionally submitted once. Only prediction GETs are polled.
+  const response = await fetch(`${apiBase}/api/v1/model/generateAudio`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+  const prediction = atlasPredictionFrom(await readAtlasResponse(response));
+  if (!prediction.id) throw new Error("Atlas Cloud submit response did not contain a prediction id.");
+  return prediction.id;
+}
+
+async function getAtlasTask(apiBase: string, apiKey: string, taskId: string): Promise<AtlasPrediction> {
+  const response = await fetch(`${apiBase}/api/v1/model/prediction/${encodeURIComponent(taskId)}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  return atlasPredictionFrom(await readAtlasResponse(response));
+}
+
+async function pollAtlasTask(apiBase: string, apiKey: string, taskId: string, intervalSeconds: number, timeoutSeconds: number): Promise<AtlasPrediction> {
+  const started = Date.now();
+  while (Date.now() - started <= timeoutSeconds * 1000) {
+    const prediction = await getAtlasTask(apiBase, apiKey, taskId);
+    const status = prediction.status || "";
+    if (isCompletedStatus(status)) return prediction;
+    if (isFailedStatus(status)) {
+      throw new Error(`Atlas Cloud task failed: ${taskId} status=${status} ${atlasError(prediction)}`);
+    }
+    await delay(intervalSeconds * 1000);
+  }
+  throw new Error(`Atlas Cloud task timed out after ${timeoutSeconds}s: ${taskId}`);
+}
+
+function getAtlasSubtitles(prediction: AtlasPrediction): SubtitleSegment[] {
+  const words = prediction.stt_result?.words?.filter((word) =>
+    typeof word.text === "string" && word.text.trim() &&
+    typeof word.start === "number" && typeof word.end === "number") || [];
+  const utterances = words.filter((word) => word.type?.toLowerCase() === "utterance");
+  const selected = utterances.length > 0 ? utterances : words;
+  if (selected.length === 0) {
+    throw new Error("Atlas Cloud completed task did not contain timestamped stt_result.words.");
+  }
+  return selected.map((word) => ({
+    start_time: word.start,
+    end_time: word.end,
+    subtitle_text: word.text?.trim(),
+    speaker: word.speaker_id,
+  }));
+}
+
 function secondsToTimestamp(seconds: number, separator: "," | "."): string {
   const safeSeconds = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
   const totalMs = Math.round(safeSeconds * 1000);
@@ -883,6 +1057,7 @@ async function processJob(entry: ManifestEntry, index: number, totalJobs: number
         inputType,
         audioPath,
         tts,
+        asrProvider: args.asrProvider,
         status: "tts_completed",
         outputs,
       };
@@ -891,8 +1066,13 @@ async function processJob(entry: ManifestEntry, index: number, totalJobs: number
   }
 
   if (!apiKey) {
-    throw new Error("MediaKit API key is required for subtitle generation.");
+    throw new Error(`${args.asrProvider === "atlas" ? "Atlas Cloud" : "MediaKit"} API key is required for subtitle generation.`);
   }
+
+  if (args.asrProvider === "atlas" && mediaKind === "video") {
+    throw new Error("Atlas Cloud Seed ASR 2.0 accepts audio input only. Extract an mp3, wav, ogg, or raw audio track first.");
+  }
+  if (args.asrProvider === "atlas" && mediaUrl) atlasAudioFormat(mediaUrl);
 
   if (!mediaUrl || !isHttpUrl(mediaUrl)) {
     const localPath = path.resolve(mediaUrl || input);
@@ -902,9 +1082,19 @@ async function processJob(entry: ManifestEntry, index: number, totalJobs: number
     mediaUrl = uploaded.url;
   }
 
-  const taskId = await submitTask(args.apiBase, apiKey, mediaUrl, mediaKind, language, speaker);
-  const completed = await pollTask(args.apiBase, apiKey, taskId, args.pollIntervalSeconds, args.timeoutSeconds);
-  const subtitles = getSubtitles(completed);
+  let taskId: string;
+  let completed: TaskResponse | AtlasPrediction;
+  let subtitles: SubtitleSegment[];
+  if (args.asrProvider === "atlas") {
+    const atlasApiBase = resolveAtlasApiBase(args);
+    taskId = await submitAtlasTask(atlasApiBase, apiKey, mediaUrl, language, speaker);
+    completed = await pollAtlasTask(atlasApiBase, apiKey, taskId, args.pollIntervalSeconds, args.timeoutSeconds);
+    subtitles = getAtlasSubtitles(completed);
+  } else {
+    taskId = await submitTask(args.apiBase, apiKey, mediaUrl, mediaKind, language, speaker);
+    completed = await pollTask(args.apiBase, apiKey, taskId, args.pollIntervalSeconds, args.timeoutSeconds);
+    subtitles = getSubtitles(completed);
+  }
   const payload = {
     input: inputType === "text" ? entry.sourcePath || input : input,
     inputType,
@@ -914,6 +1104,7 @@ async function processJob(entry: ManifestEntry, index: number, totalJobs: number
     mediaKind,
     language,
     speaker,
+    asrProvider: args.asrProvider,
     uploaded,
     taskId,
     task: completed,
@@ -928,6 +1119,7 @@ async function processJob(entry: ManifestEntry, index: number, totalJobs: number
     uploaded,
     tts,
     taskId,
+    asrProvider: args.asrProvider,
     status: completed.status || "completed",
     outputs,
   };
@@ -962,11 +1154,11 @@ async function main(): Promise<void> {
 
   await loadEnv();
   const jobs = await buildJobs(args);
-  const needsMediaKit = jobs.some((entry) => jobNeedsSubtitles(entry, args));
-  const apiKey = needsMediaKit ? resolveApiKey(args) : null;
+  const needsAsr = jobs.some((entry) => jobNeedsSubtitles(entry, args));
+  const apiKey = needsAsr ? resolveAsrApiKey(args) : null;
 
   if (!args.json) {
-    console.error(`Processing ${jobs.length} input(s), concurrency=${args.concurrency}`);
+    console.error(`Processing ${jobs.length} input(s), ASR provider=${args.asrProvider}, concurrency=${args.concurrency}`);
   }
 
   const results = await runPool(jobs, args.concurrency, async (entry, index) => {
